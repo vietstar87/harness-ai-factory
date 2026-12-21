@@ -29,14 +29,17 @@ jobs:
       - uses: actions/setup-python@v5
         with: { python-version: "3.12" }
       - run: pip install pytest && npm install -g @anthropic-ai/claude-code
-      - run: python -m factory run "${{ inputs.run }}" --agent claude --max-budget-usd 5
+      - run: python -m factory run "$RUN" --agent claude --max-budget-usd 5
         env:
+          RUN: ${{ inputs.run }}
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-      - run: python -m factory verify "${{ inputs.run }}"
+      - run: python -m factory verify "$RUN"
+        env: { RUN: "${{ inputs.run }}" }
       - name: Commit đầu ra và bằng chứng
+        env: { RUN: "${{ inputs.run }}" }
         run: |
           git config user.name "factory-bot"
           git config user.email "factory-bot@users.noreply.github.com"
-          git add -f "${{ inputs.run }}"
-          git commit -m "factory: tiến ${{ inputs.run }}" || true
+          git add -f "$RUN"
+          git commit -m "factory: tiến $RUN" || true
           git push

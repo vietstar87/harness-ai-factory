@@ -1,0 +1,52 @@
+# Cổng duyệt G1-G4 do con người quyết định trên GitHub.
+# Job chạy trong Environment "factory-gates": trong Settings > Environments, đặt
+# "Required reviewers" là những người được phép duyệt. GitHub ghi lại ai duyệt, lúc nào,
+# và lệnh approve ghi đúng tài khoản GitHub đó vào audit.jsonl.
+name: gate
+on:
+  workflow_dispatch:
+    inputs:
+      run:
+        description: "Thư mục lần chạy, ví dụ runs/chia-tien"
+        required: true
+      gate:
+        description: "Cổng"
+        type: choice
+        options: [G1, G2, G3, G4]
+      decision:
+        type: choice
+        options: [approve, reject]
+      reason:
+        description: "Lý do (bắt buộc khi reject)"
+        required: false
+jobs:
+  decide:
+    runs-on: ubuntu-latest
+    environment: factory-gates
+    permissions: { contents: write }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - name: Ghi quyết định
+        env:
+          RUN: ${{ inputs.run }}
+          GATE: ${{ inputs.gate }}
+          DECISION: ${{ inputs.decision }}
+          REASON: ${{ inputs.reason }}
+          ACTOR: ${{ github.actor }}
+        run: |
+          if [ "$DECISION" = approve ]; then
+            python -m factory approve "$RUN" "$GATE" --by "$ACTOR"
+          else
+            python -m factory reject "$RUN" "$GATE" --by "$ACTOR" --reason "$REASON"
+          fi
+          python -m factory verify "$RUN"
+      - name: Commit quyết định
+        env: { RUN: "${{ inputs.run }}", GATE: "${{ inputs.gate }}", ACTOR: "${{ github.actor }}" }
+        run: |
+          git config user.name "$ACTOR"
+          git config user.email "$ACTOR@users.noreply.github.com"
+          git add -f "$RUN"
+          git commit -m "gate: $GATE cho $RUN bởi $ACTOR"
+          git push
