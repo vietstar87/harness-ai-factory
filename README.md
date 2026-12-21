@@ -5,7 +5,7 @@ Bộ khung chạy được của nhà máy: tác tử AI làm toàn bộ việc 
 ## Chạy thử trong 1 phút (tác tử giả lập, không tốn phí)
 
 ```bash
-pip install pytest
+pip install pytest bandit coverage
 python -m factory new runs/chia-tien --request examples/calculator/request.md
 python -m factory run runs/chia-tien            # dừng ở cổng G1
 cat runs/chia-tien/approvals/G1-packet.md        # gói duyệt một trang
@@ -35,6 +35,20 @@ python -m factory run runs/san-pham-moi --agent claude --max-budget-usd 5
 
 Quyền tối thiểu của tác tử Claude: mọi vai trò chỉ có Read, Write, Edit, Glob, Grep; riêng developer và qa được chạy `python -m pytest`. Web, git, curl và rm bị chặn. Ngoài ra harness luôn chạy hai cảm biến quyền hạn ở mọi giai đoạn: `outputs_only` (chỉ được sửa đầu ra của giai đoạn) và `locked_files_unchanged` (yêu cầu gốc, AGENTS.md và ca kiểm thử đã duyệt không được đổi).
 
+## Cảm biến chất lượng và vòng cải tiến (Pha 2)
+
+Giai đoạn S5 chạy thêm ba cảm biến; ngưỡng nằm trong mục `policy` của `factory/pipeline.json` và chỉ con người sửa qua pull request:
+
+| Cảm biến | Kiểm tra | Ngưỡng mặc định |
+| --- | --- | --- |
+| `sast` | Bandit quét lỗi bảo mật trong `product/src` | chặn mức MEDIUM và HIGH |
+| `coverage` | Độ phủ dòng lệnh của mã sản phẩm qua bộ kiểm thử | 80% |
+| `architecture_rules` | Cấm import và lời gọi nguy hiểm; mọi mô-đun phải có trong SAD | cấm `socket`, `subprocess`, `pickle`, `ctypes`, `eval`, `exec`, `os.system` |
+
+Bằng chứng gốc lưu trong `evidence/` (`bandit.json`, `coverage.json`, `junit.xml`).
+
+Vòng ngoài: `python -m factory metrics runs -o metrics.md` gom nhật ký mọi lần chạy thành báo cáo số lần thử theo giai đoạn, cảm biến hay trượt, lần chuyển cho người, lý do từ chối và chi phí mô hình, kèm đề xuất sửa harness.
+
 ## Cấu trúc
 
 | Đường dẫn | Vai trò |
@@ -44,6 +58,7 @@ Quyền tối thiểu của tác tử Claude: mọi vai trò chỉ có Read, Wri
 | `factory/agents.py` | Tác tử theo vai trò: `ClaudeAgent` (thật) và `MockAgent` (giả lập) |
 | `factory/sensors.py` | Cảm biến: đủ mục tài liệu, chất lượng yêu cầu 29148, truy vết, khoá test, quét bí mật, pytest, SBOM |
 | `factory/trace.py` | Harness tự sinh ma trận truy vết (RTM) và SBOM CycloneDX |
+| `factory/metrics.py` | Báo cáo số liệu vòng ngoài và đề xuất cải tiến harness |
 | `factory/audit.py` | Nhật ký kiểm toán chuỗi băm, phát hiện sửa xoá |
 | `templates/` | Mẫu tài liệu StRS, SRS, SAD, STP, STR, RN theo ISO 15289/29148/42010/29119 |
 | `AGENTS.md` | Quy tắc bắt buộc cho mọi tác tử (phần dẫn hướng của harness) |
@@ -67,4 +82,4 @@ runs/<tên>/
 ## Giới hạn của Pha 0
 
 - Cảm biến đang viết cho sản phẩm Python; sản phẩm ngôn ngữ khác cần thêm cảm biến build và test tương ứng.
-- Chưa có SAST thật (Semgrep, Bandit) và chưa ký số bản build; đó là việc của Pha 2.
+- Chưa ký số bản build và chưa có kiểm thử hiệu năng tải lớn.
