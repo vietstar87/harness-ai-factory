@@ -1,0 +1,42 @@
+# Chạy nhà máy trên GitHub Actions.
+# - Mỗi push: kiểm thử chính harness.
+# - Chạy tay (workflow_dispatch): tiến một lần chạy tới cổng duyệt tiếp theo bằng tác tử Claude.
+#   Cổng duyệt được ghi bằng lệnh approve trong một commit có chữ ký của người duyệt.
+name: factory
+on:
+  push:
+  workflow_dispatch:
+    inputs:
+      run:
+        description: "Thư mục lần chạy, ví dụ runs/chia-tien"
+        required: true
+jobs:
+  harness-self-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: pip install pytest
+      - run: python -m pytest -q tests
+  advance:
+    if: github.event_name == 'workflow_dispatch'
+    needs: harness-self-test
+    runs-on: ubuntu-latest
+    permissions: { contents: write }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: pip install pytest && npm install -g @anthropic-ai/claude-code
+      - run: python -m factory run "${{ inputs.run }}" --agent claude --max-budget-usd 5
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      - run: python -m factory verify "${{ inputs.run }}"
+      - name: Commit đầu ra và bằng chứng
+        run: |
+          git config user.name "factory-bot"
+          git config user.email "factory-bot@users.noreply.github.com"
+          git add -f "${{ inputs.run }}"
+          git commit -m "factory: tiến ${{ inputs.run }}" || true
+          git push

@@ -1,0 +1,153 @@
+"""Cảm biến (feedback controls) của harness.
+
+Mỗi cảm biến nhận ngữ cảnh lần chạy và trả về (đạt?, thông điệp). Thông điệp
+được gửi lại cho tác tử ở lần thử sau, nên phải nói rõ cần sửa gì.
+Ưu tiên cảm biến tính toán (deterministic); cảm biến suy luận (LLM chấm) chỉ
+dùng khi máy không đo được và luôn được ghi nhật ký.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+import subprocess
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Callable
+
+REQ_ID = re.compile(r"\bREQ-\d{3}\b")
+SECRET_PATTERNS = [
+    re.compile(r"AKIA[0-9A-Z]{16}"),
+    re.compile(r"-----BEGIN (RSA|EC|OPENSSH) PRIVATE KEY-----"),
+    re.compile(r"(?i)(api[_-]?key|password|secret)\s*=\s*['\"][^'\"]{8,}['\"]"),
+]
+
+
+@dataclass
+class Ctx:
+    workdir: Path
+    templates: Path
+    stage: dict
+    locks: dict  # đường dẫn -> sha256 lúc khoá
+
+
+Result = tuple[bool, str]
+
+
+def _read(ctx: Ctx, rel: str) -> str:
+    p = ctx.workdir / rel
+    return p.read_text(encoding="utf-8") if p.exists() else ""
+
+
+def _requirement_ids(ctx: Ctx) -> set[str]:
+    return set(REQ_ID.findall(_read(ctx, "docs/SRS.md")))
+
+
+def doc_complete(ctx: Ctx) -> Result:
+    """Mọi mục bắt buộc trong mẫu ISO 15289 có mặt và có nội dung."""
+    problems = []
+    for out, tpl in ctx.stage.get("templates", {}).items():
+        text = _read(ctx, out)
+        if not text:
+            problems.append(f"{out}: thiếu tệp")
+            continue
+        headings = [h for h in (ctx.templates / tpl).read_text(encoding="utf-8").splitlines() if h.startswith("## ")]
+        for h in headings:
+            m = re.search(re.escape(h) + r"\n(.*?)(?=\n## |\Z)", text, re.S)
+            if not m or not m.group(1).strip():
+                problems.append(f"{out}: mục '{h[3:]}' thiếu hoặc trống")
+        if "TODO" in text or "TBD" in text:
+            problems.append(f"{out}: còn TODO/TBD")
+    return (not problems, "; ".join(problems) or "đủ mục")
+
+
+def requirements_quality(ctx: Ctx) -> Result:
+    """ISO 29148: mỗi yêu cầu có mã duy nhất, dùng 'phải', có tiêu chí chấp nhận."""
+    text = _read(ctx, "docs/SRS.md")
+    lines = [l for l in text.splitlines() if REQ_ID.search(l) and l.lstrip().startswith(("-", "|"))]
+    ids = [REQ_ID.search(l).group() for l in lines if "Given" not in l]
+    problems = []
+    if not ids:
+        problems.append("không có yêu cầu nào dạng REQ-xxx")
+    dups = {i for i in ids if ids.count(i) > 1}
+    if dups:
+        problems.append(f"mã trùng: {sorted(dups)}")
+    for l in lines:
+        if "Given" not in l and " phải " not in l:
+            problems.append(f"yêu cầu không dùng 'phải': {l.strip()[:60]}")
+    for i in set(ids):
+        if not re.search(rf"{i}.*Given.*When.*Then", text):
+            problems.append(f"{i} thiếu tiêu chí Given/When/Then")
+    return (not problems, "; ".join(problems) or f"{len(set(ids))} yêu cầu đạt chuẩn")
+
+
+def design_covers_requirements(ctx: Ctx) -> Result:
+    missing = _requirement_ids(ctx) - set(REQ_ID.findall(_read(ctx, "docs/SAD.md")))
+    return (not missing, f"SAD chưa ánh xạ: {sorted(missing)}" if missing else "mọi yêu cầu có thành phần")
+
+
+def tests_cover_requirements(ctx: Ctx) -> Result:
+    tests = _read(ctx, "product/tests/test_acceptance.py")
+    missing = _requirement_ids(ctx) - set(REQ_ID.findall(tests))
+    return (not missing, f"chưa có ca kiểm thử cho: {sorted(missing)}" if missing else "mọi yêu cầu có ca kiểm thử")
+
+
+def locked_files_unchanged(ctx: Ctx) -> Result:
+    """Chống 'sửa test cho xanh': tệp đã khoá sau duyệt không được đổi."""
+    changed = [
+        rel for rel, digest in ctx.locks.items()
+        if hashlib.sha256((ctx.workdir / rel).read_bytes()).hexdigest() != digest
+    ]
+    return (not changed, f"tệp đã khoá bị sửa: {changed}" if changed else "tệp khoá nguyên vẹn")
+
+
+def secret_scan(ctx: Ctx) -> Result:
+    hits = []
+    for p in (ctx.workdir / "product").rglob("*"):
+        if p.is_file():
+            text = p.read_text(encoding="utf-8", errors="ignore")
+            if any(pat.search(text) for pat in SECRET_PATTERNS):
+                hits.append(str(p.relative_to(ctx.workdir)))
+    return (not hits, f"nghi lộ bí mật: {hits}" if hits else "không thấy bí mật")
+
+
+def unit_tests(ctx: Ctx) -> Result:
+    product = ctx.workdir / "product"
+    proc = subprocess.run(
+        [sys.executable, "-m", "pytest", "-q", "--junitxml=../evidence/junit.xml", "tests"],
+        cwd=product, capture_output=True, text=True, timeout=600,
+    )
+    (ctx.workdir / "evidence").mkdir(exist_ok=True)
+    (ctx.workdir / "evidence" / "pytest.txt").write_text(proc.stdout + proc.stderr, encoding="utf-8")
+    tail = (proc.stdout.strip().splitlines() or ["(không có đầu ra)"])[-1]
+    return (proc.returncode == 0, tail if proc.returncode == 0 else proc.stdout[-1500:])
+
+
+def traceability_complete(ctx: Ctx) -> Result:
+    """Mỗi yêu cầu xuất hiện trong SAD, ca kiểm thử, mã và RTM."""
+    sources = {
+        "SAD": _read(ctx, "docs/SAD.md"),
+        "test": _read(ctx, "product/tests/test_acceptance.py"),
+        "code": _read(ctx, "product/src/app.py"),
+        "RTM": _read(ctx, "docs/RTM.md"),
+    }
+    gaps = [f"{r} thiếu ở {name}" for r in sorted(_requirement_ids(ctx)) for name, txt in sources.items() if r not in txt]
+    return (not gaps, "; ".join(gaps) or "truy vết đầy đủ")
+
+
+def sbom_present(ctx: Ctx) -> Result:
+    try:
+        data = json.loads(_read(ctx, "docs/SBOM.json") or "{}")
+    except json.JSONDecodeError as e:
+        return False, f"SBOM không phải JSON: {e}"
+    ok = data.get("bomFormat") == "CycloneDX" and "components" in data
+    return ok, "SBOM CycloneDX hợp lệ" if ok else "SBOM thiếu bomFormat=CycloneDX hoặc components"
+
+
+REGISTRY: dict[str, Callable[[Ctx], Result]] = {
+    f.__name__: f for f in [
+        doc_complete, requirements_quality, design_covers_requirements, tests_cover_requirements,
+        locked_files_unchanged, secret_scan, unit_tests, traceability_complete, sbom_present,
+    ]
+}

@@ -1,0 +1,126 @@
+{
+  "max_attempts": 5,
+  "stages": [
+    {
+      "id": "S1-needs",
+      "iso_process": "ISO/IEC/IEEE 12207 6.4.2 Stakeholder needs and requirements definition",
+      "agent": "analyst",
+      "outputs": [
+        "docs/StRS.md"
+      ],
+      "templates": {
+        "docs/StRS.md": "StRS.md"
+      },
+      "sensors": [
+        "doc_complete"
+      ],
+      "gate": null
+    },
+    {
+      "id": "S2-requirements",
+      "iso_process": "ISO/IEC/IEEE 12207 6.4.3 System/Software requirements definition",
+      "agent": "analyst",
+      "outputs": [
+        "docs/SRS.md"
+      ],
+      "templates": {
+        "docs/SRS.md": "SRS.md"
+      },
+      "sensors": [
+        "doc_complete",
+        "requirements_quality"
+      ],
+      "gate": "G1"
+    },
+    {
+      "id": "S3-architecture",
+      "iso_process": "ISO/IEC/IEEE 12207 6.4.4-6.4.5 Architecture and design definition",
+      "agent": "architect",
+      "outputs": [
+        "docs/SAD.md"
+      ],
+      "templates": {
+        "docs/SAD.md": "SAD.md"
+      },
+      "sensors": [
+        "doc_complete",
+        "design_covers_requirements"
+      ],
+      "gate": "G2"
+    },
+    {
+      "id": "S4-test-design",
+      "iso_process": "ISO/IEC/IEEE 29119-2 Test design and implementation",
+      "agent": "tester",
+      "outputs": [
+        "docs/STP.md",
+        "product/tests/test_acceptance.py"
+      ],
+      "templates": {
+        "docs/STP.md": "STP.md"
+      },
+      "sensors": [
+        "doc_complete",
+        "tests_cover_requirements"
+      ],
+      "gate": null,
+      "locks_after": [
+        "product/tests/test_acceptance.py"
+      ]
+    },
+    {
+      "id": "S5-implementation",
+      "iso_process": "ISO/IEC/IEEE 12207 6.4.7 Implementation",
+      "agent": "developer",
+      "outputs": [
+        "product/src/app.py"
+      ],
+      "templates": {},
+      "sensors": [
+        "locked_files_unchanged",
+        "secret_scan",
+        "unit_tests"
+      ],
+      "gate": null
+    },
+    {
+      "id": "S6-verification",
+      "iso_process": "ISO/IEC/IEEE 12207 6.4.9 Verification",
+      "agent": "qa",
+      "outputs": [
+        "docs/STR.md"
+      ],
+      "templates": {
+        "docs/STR.md": "STR.md"
+      },
+      "sensors": [
+        "doc_complete",
+        "traceability_complete",
+        "unit_tests"
+      ],
+      "gate": "G3",
+      "harness_outputs": [
+        "rtm"
+      ]
+    },
+    {
+      "id": "S7-release",
+      "iso_process": "ISO/IEC/IEEE 12207 6.4.10 Transition",
+      "agent": "release",
+      "outputs": [
+        "docs/RN.md"
+      ],
+      "templates": {
+        "docs/RN.md": "RN.md"
+      },
+      "sensors": [
+        "doc_complete",
+        "sbom_present"
+      ],
+      "gate": "G4",
+      "harness_outputs": [
+        "sbom"
+      ]
+    }
+  ]
+}
