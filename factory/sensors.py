@@ -12,7 +12,7 @@ import json
 import re
 import subprocess
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
@@ -30,6 +30,7 @@ class Ctx:
     templates: Path
     stage: dict
     locks: dict  # đường dẫn -> sha256 lúc khoá
+    changed: list[str] = field(default_factory=list)  # tệp tác tử vừa tạo, sửa hoặc xoá
 
 
 Result = tuple[bool, str]
@@ -93,6 +94,16 @@ def tests_cover_requirements(ctx: Ctx) -> Result:
     return (not missing, f"chưa có ca kiểm thử cho: {sorted(missing)}" if missing else "mọi yêu cầu có ca kiểm thử")
 
 
+def outputs_only(ctx: Ctx) -> Result:
+    """Quyền tối thiểu: tác tử chỉ được tạo/sửa đúng các tệp đầu ra của giai đoạn.
+
+    Chặn cả việc sửa tài liệu đã duyệt ở giai đoạn trước, AGENTS.md, hay ca kiểm thử đã khoá.
+    """
+    allowed = set(ctx.stage["outputs"])
+    extra = [p for p in ctx.changed if p not in allowed]
+    return (not extra, f"tác tử đã đụng vào tệp ngoài phạm vi giai đoạn: {extra}" if extra else "chỉ sửa đầu ra được giao")
+
+
 def locked_files_unchanged(ctx: Ctx) -> Result:
     """Chống 'sửa test cho xanh': tệp đã khoá sau duyệt không được đổi."""
     changed = [
@@ -148,6 +159,6 @@ def sbom_present(ctx: Ctx) -> Result:
 REGISTRY: dict[str, Callable[[Ctx], Result]] = {
     f.__name__: f for f in [
         doc_complete, requirements_quality, design_covers_requirements, tests_cover_requirements,
-        locked_files_unchanged, secret_scan, unit_tests, traceability_complete, sbom_present,
+        outputs_only, locked_files_unchanged, secret_scan, unit_tests, traceability_complete, sbom_present,
     ]
 }

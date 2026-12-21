@@ -25,6 +25,20 @@ TEMPLATES = ROOT / "templates"
 HARNESS_OUTPUTS = {"rtm": write_rtm, "sbom": write_sbom}
 
 
+# Tệp do harness quản lý hoặc do công cụ sinh ra, không tính là thay đổi của tác tử.
+HARNESS_OWNED = ("audit.jsonl", "state.json", "approvals/", "evidence/")
+NOISE = ("__pycache__", ".pytest_cache")
+
+
+def snapshot(workdir: Path) -> dict[str, str]:
+    out = {}
+    for p in workdir.rglob("*"):
+        rel = p.relative_to(workdir).as_posix()
+        if p.is_file() and not rel.startswith(HARNESS_OWNED) and not any(n in p.parts for n in NOISE):
+            out[rel] = hashlib.sha256(p.read_bytes()).hexdigest()
+    return out
+
+
 class Run:
     def __init__(self, workdir: Path):
         self.dir = workdir
@@ -47,7 +61,8 @@ class Run:
         shutil.copy(request, workdir / "request.md")
         shutil.copy(ROOT / "AGENTS.md", workdir / "AGENTS.md")
         run = cls(workdir)
-        run.save({"stage": 0, "status": "ready", "locks": {}, "feedback": "", "history": []})
+        locks = {rel: hashlib.sha256((workdir / rel).read_bytes()).hexdigest() for rel in ("request.md", "AGENTS.md")}
+        run.save({"stage": 0, "status": "ready", "locks": locks, "feedback": "", "history": []})
         run.audit.record("factory", "run_created", request=request.name)
         return run
 
@@ -84,12 +99,19 @@ class Run:
     def _run_stage(self, stage: dict, st: dict, agent_kind: str, agent_kw: dict) -> bool:
         agent = make_agent(agent_kind, stage["agent"], **agent_kw)
         for attempt in range(1, PIPELINE["max_attempts"] + 1):
+            before = snapshot(self.dir)
             meta = agent.run(stage, self.dir, TEMPLATES, st["feedback"], attempt)
+            after = snapshot(self.dir)
+            changed = sorted(p for p in set(before) | set(after) if before.get(p) != after.get(p))
             self.audit.record(f"agent:{stage['agent']}", "stage_attempt", stage=stage["id"], attempt=attempt, **meta)
             for name in stage.get("harness_outputs", []):
                 HARNESS_OUTPUTS[name](self.dir)
-            ctx = sensors.Ctx(self.dir, TEMPLATES, stage, st["locks"])
-            results = {name: sensors.REGISTRY[name](ctx) for name in stage["sensors"]}
+            ctx = sensors.Ctx(self.dir, TEMPLATES, stage, st["locks"], changed)
+            # Hai cảm biến quyền hạn luôn chạy ở mọi giai đoạn: tác tử chỉ đụng vào đầu ra của mình
+            # và không tệp đã khoá nào (yêu cầu gốc, AGENTS.md, ca kiểm thử đã duyệt) bị đổi.
+            always = ["outputs_only", "locked_files_unchanged"]
+            names = always + [n for n in stage["sensors"] if n not in always]
+            results = {name: sensors.REGISTRY[name](ctx) for name in names}
             for name, (passed, msg) in results.items():
                 self.audit.record("harness", "sensor", stage=stage["id"], attempt=attempt, sensor=name, passed=passed, message=msg[:500])
             failed = {n: m for n, (p, m) in results.items() if not p}

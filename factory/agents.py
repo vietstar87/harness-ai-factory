@@ -23,6 +23,20 @@ ROLE_PROMPTS = {
 }
 
 
+# Quyền tối thiểu theo vai trò (ISO/IEC 27001 A.8.2). Chỉ developer và qa được chạy pytest;
+# không vai trò nào được chạy shell tuỳ ý, mạng hay git.
+BASE_TOOLS = ["Read", "Write", "Edit", "Glob", "Grep"]
+ROLE_TOOLS = {
+    "developer": BASE_TOOLS + ["Bash(python -m pytest:*)"],
+    "qa": ["Read", "Write", "Edit", "Glob", "Grep", "Bash(python -m pytest:*)"],
+}
+DENIED_TOOLS = ["WebFetch", "WebSearch", "Bash(git:*)", "Bash(curl:*)", "Bash(rm:*)"]
+
+
+def tools_for(role: str) -> list[str]:
+    return ROLE_TOOLS.get(role, BASE_TOOLS)
+
+
 class Agent:
     def __init__(self, role: str):
         self.role = role
@@ -54,7 +68,8 @@ class ClaudeAgent(Agent):
         if feedback:
             prompt += f"\nLần thử {attempt}. Cảm biến của harness báo lỗi ở lần trước, hãy sửa:\n{feedback}\n"
         cmd = ["claude", "-p", prompt, "--output-format", "json",
-               "--allowedTools", "Read,Write,Edit,Glob,Grep,Bash(python -m pytest:*)",
+               "--allowedTools", ",".join(tools_for(self.role)),
+               "--disallowedTools", ",".join(DENIED_TOOLS),
                "--permission-mode", "acceptEdits"]
         if self.model:
             cmd += ["--model", self.model]
@@ -65,8 +80,13 @@ class ClaudeAgent(Agent):
             meta = json.loads(proc.stdout)
         except json.JSONDecodeError:
             meta = {"raw": proc.stdout[-2000:], "stderr": proc.stderr[-2000:]}
+        if proc.returncode != 0 and not meta.get("result"):
+            # Lỗi hạ tầng (thiếu khoá API, hết hạn mức...) không phải lỗi của đầu ra: dừng hẳn để người xử lý.
+            raise RuntimeError(f"claude thoát mã {proc.returncode}: {proc.stderr[-500:] or proc.stdout[-500:]}")
+        # Ghi vết AI theo ISO/IEC 42001: mô hình, băm lời nhắc, chi phí, số lượt.
         return {"model": self.model or "default", "prompt_sha": _sha(prompt),
-                "cost_usd": meta.get("total_cost_usd"), "exit": proc.returncode}
+                "cost_usd": meta.get("total_cost_usd"), "turns": meta.get("num_turns"),
+                "session_id": meta.get("session_id"), "exit": proc.returncode}
 
 
 class MockAgent(Agent):
