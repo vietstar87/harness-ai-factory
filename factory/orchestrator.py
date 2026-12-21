@@ -106,7 +106,7 @@ class Run:
             self.audit.record(f"agent:{stage['agent']}", "stage_attempt", stage=stage["id"], attempt=attempt, **meta)
             for name in stage.get("harness_outputs", []):
                 HARNESS_OUTPUTS[name](self.dir)
-            ctx = sensors.Ctx(self.dir, TEMPLATES, stage, st["locks"], changed)
+            ctx = sensors.Ctx(self.dir, TEMPLATES, stage, st["locks"], changed, PIPELINE.get("policy", {}))
             # Hai cảm biến quyền hạn luôn chạy ở mọi giai đoạn: tác tử chỉ đụng vào đầu ra của mình
             # và không tệp đã khoá nào (yêu cầu gốc, AGENTS.md, ca kiểm thử đã duyệt) bị đổi.
             always = ["outputs_only", "locked_files_unchanged"]

@@ -7,6 +7,7 @@
   python -m factory resume  runs/chia-tien --by "Viet" --note "dùng số nguyên"
   python -m factory status  runs/chia-tien
   python -m factory verify  runs/chia-tien
+  python -m factory metrics runs [-o metrics.md]
 """
 import argparse
 import json
@@ -34,6 +35,7 @@ def main(argv=None) -> int:
     a = sub.add_parser("resume"); a.add_argument("run"); a.add_argument("--by", required=True); a.add_argument("--note", required=True)
     a = sub.add_parser("status"); a.add_argument("run")
     a = sub.add_parser("verify"); a.add_argument("run")
+    a = sub.add_parser("metrics"); a.add_argument("run", help="thư mục chứa các lần chạy"); a.add_argument("-o", "--output")
     args = p.parse_args(argv)
     wd = Path(args.run)
 
@@ -51,6 +53,13 @@ def main(argv=None) -> int:
         Run(wd).resume_after_escalation(args.by, args.note); print("Đã ghi hướng dẫn, chạy lại bằng lệnh run")
     elif args.cmd == "status":
         print(json.dumps(Run(wd).state, ensure_ascii=False, indent=2))
+    elif args.cmd == "metrics":
+        from .metrics import report
+        text = report(wd)
+        if args.output:
+            Path(args.output).write_text(text, encoding="utf-8"); print(f"Đã ghi {args.output}")
+        else:
+            print(text)
     elif args.cmd == "verify":
         ok = Run(wd).audit.verify(); print("Nhật ký kiểm toán nguyên vẹn" if ok else "NHẬT KÝ ĐÃ BỊ SỬA"); return 0 if ok else 1
     return 0

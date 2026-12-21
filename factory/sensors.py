@@ -31,6 +31,7 @@ class Ctx:
     stage: dict
     locks: dict  # đường dẫn -> sha256 lúc khoá
     changed: list[str] = field(default_factory=list)  # tệp tác tử vừa tạo, sửa hoặc xoá
+    policy: dict = field(default_factory=dict)  # ngưỡng do người đặt trong pipeline.json
 
 
 Result = tuple[bool, str]
@@ -135,6 +136,89 @@ def unit_tests(ctx: Ctx) -> Result:
     return (proc.returncode == 0, tail if proc.returncode == 0 else proc.stdout[-1500:])
 
 
+def _evidence(ctx: Ctx) -> Path:
+    d = ctx.workdir / "evidence"
+    d.mkdir(exist_ok=True)
+    return d
+
+
+def sast(ctx: Ctx) -> Result:
+    """Phân tích tĩnh bảo mật bằng Bandit (ISO/IEC 27001 A.8.28 lập trình an toàn)."""
+    proc = subprocess.run(
+        [sys.executable, "-m", "bandit", "-r", "src", "-f", "json", "-q"],
+        cwd=ctx.workdir / "product", capture_output=True, text=True, timeout=600,
+    )
+    if "No module named bandit" in proc.stderr:
+        return False, "chưa cài bandit trên máy chạy nhà máy (pip install bandit); không được bỏ qua cảm biến này"
+    (_evidence(ctx) / "bandit.json").write_text(proc.stdout, encoding="utf-8")
+    try:
+        issues = json.loads(proc.stdout).get("results", [])
+    except json.JSONDecodeError:
+        return False, f"bandit lỗi: {proc.stderr[-500:]}"
+    fail_on = set(ctx.policy.get("sast_fail_on", ["MEDIUM", "HIGH"]))
+    bad = [i for i in issues if i["issue_severity"] in fail_on]
+    msg = "; ".join(f"{i['filename']}:{i['line_number']} {i['test_id']} {i['issue_text']}" for i in bad)
+    return (not bad, msg or f"không có lỗi bảo mật mức {sorted(fail_on)} ({len(issues)} cảnh báo thấp)")
+
+
+def coverage(ctx: Ctx) -> Result:
+    """Độ phủ dòng lệnh của mã sản phẩm qua bộ kiểm thử, ngưỡng do người đặt."""
+    product, ev = ctx.workdir / "product", _evidence(ctx)
+    data = ev / ".coverage"
+    run = subprocess.run(
+        [sys.executable, "-m", "coverage", "run", f"--data-file={data}", "--source=src", "-m", "pytest", "-q", "-p", "no:cacheprovider", "tests"],
+        cwd=product, capture_output=True, text=True, timeout=600,
+    )
+    if "No module named coverage" in run.stderr:
+        return False, "chưa cài coverage trên máy chạy nhà máy (pip install coverage)"
+    subprocess.run([sys.executable, "-m", "coverage", "json", f"--data-file={data}", "-o", str(ev / "coverage.json")],
+                   cwd=product, capture_output=True, text=True)
+    try:
+        report = json.loads((ev / "coverage.json").read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return False, f"không đo được độ phủ: {run.stdout[-500:]}"
+    pct = report["totals"]["percent_covered"]
+    need = ctx.policy.get("coverage_min_percent", 80)
+    weak = [f"{f} {v['summary']['percent_covered']:.0f}%" for f, v in report["files"].items() if v["summary"]["percent_covered"] < need]
+    ok = pct >= need
+    return ok, f"độ phủ {pct:.1f}% (ngưỡng {need}%)" + ("" if ok else f"; tệp thiếu: {weak}")
+
+
+def architecture_rules(ctx: Ctx) -> Result:
+    """Quy tắc kiến trúc kiểm bằng máy: cấm import/lệnh nguy hiểm, mọi mô-đun phải có trong SAD."""
+    import ast
+    forbidden_imports = set(ctx.policy.get("forbidden_imports", []))
+    forbidden_calls = set(ctx.policy.get("forbidden_calls", []))
+    sad = _read(ctx, "docs/SAD.md")
+    problems = []
+    for py in sorted((ctx.workdir / "product" / "src").rglob("*.py")):
+        rel = py.relative_to(ctx.workdir / "product").as_posix()
+        if py.stem != "__init__" and py.stem not in sad:
+            problems.append(f"{rel}: mô-đun '{py.stem}' không có trong SAD")
+        try:
+            tree = ast.parse(py.read_text(encoding="utf-8"))
+        except SyntaxError as e:
+            problems.append(f"{rel}: lỗi cú pháp {e}")
+            continue
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                names = [a.name.split(".")[0] for a in node.names]
+            elif isinstance(node, ast.ImportFrom):
+                names = [(node.module or "").split(".")[0]]
+            else:
+                names = []
+            for n in names:
+                if n in forbidden_imports:
+                    problems.append(f"{rel}:{node.lineno} import bị cấm '{n}'")
+            if isinstance(node, ast.Call):
+                f = node.func
+                name = f.id if isinstance(f, ast.Name) else (
+                    f"{f.value.id}.{f.attr}" if isinstance(f, ast.Attribute) and isinstance(f.value, ast.Name) else "")
+                if name in forbidden_calls:
+                    problems.append(f"{rel}:{node.lineno} lời gọi bị cấm '{name}'")
+    return (not problems, "; ".join(problems) or "đúng quy tắc kiến trúc")
+
+
 def traceability_complete(ctx: Ctx) -> Result:
     """Mỗi yêu cầu xuất hiện trong SAD, ca kiểm thử, mã và RTM."""
     sources = {
@@ -159,6 +243,6 @@ def sbom_present(ctx: Ctx) -> Result:
 REGISTRY: dict[str, Callable[[Ctx], Result]] = {
     f.__name__: f for f in [
         doc_complete, requirements_quality, design_covers_requirements, tests_cover_requirements,
-        outputs_only, locked_files_unchanged, secret_scan, unit_tests, traceability_complete, sbom_present,
+        outputs_only, locked_files_unchanged, secret_scan, sast, coverage, architecture_rules, unit_tests, traceability_complete, sbom_present,
     ]
 }

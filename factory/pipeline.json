@@ -1,5 +1,25 @@
 {
   "max_attempts": 5,
+  "policy": {
+    "_note": "Ngưỡng chất lượng (ISO/IEC 25010). Chỉ con người sửa tệp này qua pull request; tác tử không có quyền ghi.",
+    "coverage_min_percent": 80,
+    "sast_fail_on": [
+      "MEDIUM",
+      "HIGH"
+    ],
+    "forbidden_imports": [
+      "socket",
+      "subprocess",
+      "pickle",
+      "ctypes"
+    ],
+    "forbidden_calls": [
+      "eval",
+      "exec",
+      "os.system",
+      "__import__"
+    ]
+  },
   "stages": [
     {
       "id": "S1-needs",
@@ -79,7 +99,10 @@
       "sensors": [
         "locked_files_unchanged",
         "secret_scan",
-        "unit_tests"
+        "architecture_rules",
+        "sast",
+        "unit_tests",
+        "coverage"
       ],
       "gate": null
     },
